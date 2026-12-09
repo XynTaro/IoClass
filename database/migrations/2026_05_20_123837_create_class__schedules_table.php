@@ -13,11 +13,11 @@ return new class extends Migration
     {
         Schema::create('class_schedule', function (Blueprint $table) {
             $table->increments('schedule_id');
-            $table->integer('tch_id');
-            $table->integer('subj_id');
-            $table->integer('sect_id');
-            $table->integer('room_id');
-            $table->integer('sy_id');
+            $table->unsignedInteger('tch_id');
+            $table->unsignedInteger('subj_id');
+            $table->unsignedInteger('sect_id');
+            $table->unsignedInteger('room_id');
+            $table->unsignedInteger('sy_id');
             $table->string('day_of_week', 15)->nullable();
             $table->time('start_time')->nullable();
             $table->time('end_time')->nullable();

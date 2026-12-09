@@ -13,7 +13,7 @@ return new class extends Migration
     {
         Schema::create('student', function (Blueprint $table) {
             $table->increments('stu_id');
-            $table->integer('add_id')->nullable();
+            $table->unsignedInteger('add_id')->nullable();
             $table->string('rfid_uid', 100)->nullable();
             $table->string('lrn', 50)->nullable();
             $table->string('stu_fname', 100)->nullable();

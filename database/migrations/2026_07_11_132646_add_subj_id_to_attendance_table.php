@@ -32,6 +32,16 @@ return new class extends Migration
             DB::statement('DROP INDEX IF EXISTS attendance_stu_id_att_date_unique');
         }
 
+        if (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            Schema::table('attendance', function (Blueprint $table) {
+                if (! Schema::hasIndex('attendance', 'attendance_stu_id_att_date_subj_id_unique')) {
+                    $table->unique(['stu_id', 'att_date', 'subj_id'], 'attendance_stu_id_att_date_subj_id_unique');
+                }
+            });
+
+            return;
+        }
+
         // New per-subject unique index — treats NULL subj_id as distinct
         // so advisory (whole-day) records don't clash with subject records.
         DB::statement(
@@ -50,6 +60,14 @@ return new class extends Migration
     {
         if (! Schema::hasTable('attendance')) {
             return;
+        }
+
+        if (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            Schema::table('attendance', function (Blueprint $table) {
+                if (Schema::hasIndex('attendance', 'attendance_stu_id_att_date_subj_id_unique')) {
+                    $table->dropUnique('attendance_stu_id_att_date_subj_id_unique');
+                }
+            });
         }
 
         if (DB::getDriverName() === 'pgsql') {

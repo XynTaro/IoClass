@@ -1,16 +1,22 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-// WiFi credentials
+// WiFi credentials (2.4 GHz only)
 #define WIFI_SSID "Okieee"
 #define WIFI_PASS "11111111"
 
-// Laravel API — Local development or Production Cloud URL:
-// Local:      "http://192.168.48.1:8000/api/rfid"
-// Production: "https://ioclass-production-1n8wom.laravel.cloud/api/rfid"
+// Primary Cloud API (used over Wi-Fi)
+// Default: "https://ioclass-production-1n8wom.laravel.cloud/api/rfid/scan"
 #define SERVER_BASE "https://ioclass-production-1n8wom.laravel.cloud/api/rfid"
 
-// Must match RFID_DEVICE_TOKEN in Laravel .env
+// Backup Local LAN API (used over W5500 RJ45 Ethernet when Wi-Fi fails)
+// Set your laptop's Ethernet Static IP to 192.168.50.1 (subnet 255.255.255.0)
+#define LAN_SCAN_URL "http://192.168.50.1:8000/api/rfid/scan"
+
+// Direct RJ45 to laptop uses Static IP (false). Set true if plugging into a DHCP router.
+#define ETH_USE_DHCP false
+
+// Must match RFID_DEVICE_TOKEN / RFID_DEVICE_TOKENS in Laravel .env
 #define DEVICE_TOKEN "esp32-room-a"
 
 #endif

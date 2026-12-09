@@ -17,9 +17,9 @@ return new class extends Migration
 
         Schema::create('student_section', function (Blueprint $table) {
             $table->increments('stu_sect_id');
-            $table->integer('stu_id');
-            $table->integer('sect_id');
-            $table->integer('sy_id')->nullable();
+            $table->unsignedInteger('stu_id');
+            $table->unsignedInteger('sect_id');
+            $table->unsignedInteger('sy_id')->nullable();
 
             $table->unique(['stu_id', 'sect_id', 'sy_id']);
 

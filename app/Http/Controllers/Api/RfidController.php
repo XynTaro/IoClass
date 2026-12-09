@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\RfidRegisterRequest;
 use App\Http\Requests\Api\RfidScanRequest;
 use App\Models\Class_Schedule;
+use App\Models\OfflineRfidScan;
 use App\Models\School_Year;
 use App\Models\Section;
 use App\Models\Student;
@@ -77,6 +78,7 @@ class RfidController extends Controller
             if ($this->shouldEndSession($existingSession, $teacher, $matchingSchedule, $scannedAt)) {
                 $teacherAttendance = $this->teacherAttendanceService->recordForTeacher($teacher, $scannedAt);
                 $finalized = $this->closeAndFinalizeSession($deviceKey, $existingSession);
+                $this->queueOfflineScanIfEnabled($request, $uid, $scannedAt, 'teacher', 'session_ended');
 
                 return response()->json([
                     'success' => true,
@@ -147,6 +149,7 @@ class RfidController extends Controller
             }
 
             $session = $this->openSession($deviceKey, $teacher, $matchingSchedule, $lockedSectId, $scannedAt);
+            $this->queueOfflineScanIfEnabled($request, $uid, $scannedAt, 'teacher', 'session_started');
 
             return response()->json([
                 'success' => true,
@@ -174,6 +177,10 @@ class RfidController extends Controller
             $activeSession = RfidSessionCache::get($deviceKey);
             $attendance = $this->studentAttendanceService->recordForStudent($student, $scannedAt, $activeSession, $lockedSectId);
             $action = ($attendance['action'] ?? null) === 'time_out' ? 'time_out' : 'attendance';
+
+            if (($attendance['recorded'] ?? false) === true) {
+                $this->queueOfflineScanIfEnabled($request, $uid, $scannedAt, 'student', $action);
+            }
 
             return response()->json([
                 'success' => true,
@@ -484,6 +491,26 @@ class RfidController extends Controller
                 'stu_lname',
                 'status',
             ]),
+        ]);
+    }
+
+    private function queueOfflineScanIfEnabled(
+        RfidScanRequest $request,
+        string $uid,
+        CarbonInterface $scannedAt,
+        string $scanType,
+        string $action,
+    ): void {
+        if ($request->hasHeader('X-Cloud-Sync') || ! OfflineRfidScan::shouldQueue()) {
+            return;
+        }
+
+        OfflineRfidScan::create([
+            'rfid_uid' => $uid,
+            'device_token' => $request->header('X-Device-Token'),
+            'scan_type' => $scanType,
+            'action' => $action,
+            'scanned_at' => $scannedAt,
         ]);
     }
 

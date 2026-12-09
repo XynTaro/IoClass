@@ -13,11 +13,11 @@ return new class extends Migration
     {
         Schema::create('parent', function (Blueprint $table) {
             $table->increments('parent_id');
-            $table->integer('add_id')->nullable();
-            $table->integer('stu_par_id');
-            $table->integer('f_id')->nullable();
-            $table->integer('mother_id')->nullable();
-            $table->integer('guardian_id')->nullable();
+            $table->unsignedInteger('add_id')->nullable();
+            $table->unsignedInteger('stu_par_id');
+            $table->unsignedInteger('f_id')->nullable();
+            $table->unsignedInteger('mother_id')->nullable();
+            $table->unsignedInteger('guardian_id')->nullable();
 
             $table->foreign('add_id')->references('add_id')->on('address');
             $table->foreign('stu_par_id')->references('stu_id')->on('student');

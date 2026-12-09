@@ -10,9 +10,9 @@ return new class extends Migration
     {
         Schema::create('student_subject', function (Blueprint $table) {
             $table->increments('stu_subj_id');
-            $table->integer('stu_id');
-            $table->integer('subj_id');
-            $table->integer('sy_id')->nullable();
+            $table->unsignedInteger('stu_id');
+            $table->unsignedInteger('subj_id');
+            $table->unsignedInteger('sy_id')->nullable();
             $table->timestamp('enrolled_at')->nullable()->useCurrent();
 
             $table->unique(['stu_id', 'subj_id', 'sy_id']);

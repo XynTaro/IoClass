@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\OfflineRfidScan;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -21,3 +22,10 @@ Schedule::command('school-year:sync-active')
     ->dailyAt('00:01')
     ->withoutOverlapping()
     ->description('Synchronize the active school year based on the current calendar date');
+
+// Replay queued offline RFID scans to the cloud API when running on local MySQL/MariaDB
+Schedule::command('cloud:push')
+    ->everyFiveMinutes()
+    ->when(fn () => OfflineRfidScan::shouldQueue())
+    ->withoutOverlapping()
+    ->description('Sync queued offline RFID scans from local database to the cloud server');

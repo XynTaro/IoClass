@@ -13,7 +13,7 @@ return new class extends Migration
     {
         Schema::create('teacher_attendance', function (Blueprint $table) {
             $table->increments('id');
-            $table->integer('tch_id');
+            $table->unsignedInteger('tch_id');
             $table->date('att_date');
             $table->dateTime('time_in')->nullable();
             $table->string('status', 20)->default('present');

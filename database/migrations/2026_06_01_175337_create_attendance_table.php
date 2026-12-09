@@ -13,10 +13,10 @@ return new class extends Migration
     {
         Schema::create('attendance', function (Blueprint $table) {
             $table->increments('att_id');
-            $table->integer('stu_id');
+            $table->unsignedInteger('stu_id');
             $table->unsignedInteger('session_id')->nullable();
-            $table->integer('sect_id')->nullable();
-            $table->integer('sy_id')->nullable();
+            $table->unsignedInteger('sect_id')->nullable();
+            $table->unsignedInteger('sy_id')->nullable();
             $table->date('att_date')->nullable();
             $table->dateTime('time_in')->nullable();
             $table->string('status', 20)->default('present');

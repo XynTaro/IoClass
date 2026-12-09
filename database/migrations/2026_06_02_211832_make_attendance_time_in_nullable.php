@@ -20,7 +20,11 @@ return new class extends Migration
         }
 
         // Allows advisers to set "absent/excused" without requiring a time_in.
-        DB::statement('ALTER TABLE attendance ALTER COLUMN time_in DROP NOT NULL');
+        if (DB::getDriverName() === 'pgsql') {
+            DB::statement('ALTER TABLE attendance ALTER COLUMN time_in DROP NOT NULL');
+        } elseif (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            DB::statement('ALTER TABLE attendance MODIFY COLUMN time_in DATETIME NULL');
+        }
     }
 
     /**
@@ -37,6 +41,10 @@ return new class extends Migration
         }
 
         // Best-effort revert. Will fail if nulls exist in production.
-        DB::statement('ALTER TABLE attendance ALTER COLUMN time_in SET NOT NULL');
+        if (DB::getDriverName() === 'pgsql') {
+            DB::statement('ALTER TABLE attendance ALTER COLUMN time_in SET NOT NULL');
+        } elseif (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            DB::statement('ALTER TABLE attendance MODIFY COLUMN time_in DATETIME NOT NULL');
+        }
     }
 };

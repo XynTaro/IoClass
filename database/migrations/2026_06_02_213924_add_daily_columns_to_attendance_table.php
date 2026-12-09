@@ -24,10 +24,10 @@ return new class extends Migration
                 $table->dateTime('time_in')->nullable();
             }
             if (! Schema::hasColumn('attendance', 'sect_id')) {
-                $table->integer('sect_id')->nullable();
+                $table->unsignedInteger('sect_id')->nullable();
             }
             if (! Schema::hasColumn('attendance', 'sy_id')) {
-                $table->integer('sy_id')->nullable();
+                $table->unsignedInteger('sy_id')->nullable();
             }
         });
 

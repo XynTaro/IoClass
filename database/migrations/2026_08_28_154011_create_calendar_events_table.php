@@ -13,7 +13,7 @@ return new class extends Migration
     {
         Schema::create('calendar_events', function (Blueprint $table) {
             $table->increments('id');
-            $table->integer('sy_id');
+            $table->unsignedInteger('sy_id');
             $table->string('title', 150);
             $table->text('description')->nullable();
             $table->string('type', 30); // holiday, break, suspension, special_event

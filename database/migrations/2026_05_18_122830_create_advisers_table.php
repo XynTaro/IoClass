@@ -13,9 +13,9 @@ return new class extends Migration
     {
         Schema::create('adviser', function (Blueprint $table) {
             $table->increments('adviser_id');
-            $table->integer('tch_id');
-            $table->integer('sect_id');
-            $table->integer('sy_id');
+            $table->unsignedInteger('tch_id');
+            $table->unsignedInteger('sect_id');
+            $table->unsignedInteger('sy_id');
             $table->date('start_date')->nullable();
             $table->date('end_date')->nullable();
             $table->boolean('is_active')->nullable()->default(true);

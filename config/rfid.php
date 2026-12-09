@@ -42,6 +42,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Cloud Base URL & Offline Scan Queue
+    |--------------------------------------------------------------------------
+    |
+    | When running a local fallback server (MySQL/MariaDB), RFID scans are also
+    | queued in `offline_rfid_scans` and replayed to `cloud_url` when online.
+    | Leave `offline_queue_enabled` null to auto-enable on local MySQL/MariaDB.
+    |
+    */
+
+    'cloud_url' => rtrim((string) env('RFID_CLOUD_URL', 'https://ioclass-production-1n8wom.laravel.cloud'), '/'),
+
+    'offline_queue_enabled' => env('RFID_OFFLINE_QUEUE_ENABLED'),
+
+    /*
+    |--------------------------------------------------------------------------
     | ESP32 HTTP timeout
     |--------------------------------------------------------------------------
     |
