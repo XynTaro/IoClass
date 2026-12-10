@@ -4,6 +4,7 @@
 #include <LiquidCrystal_I2C.h>
 #include <WiFi.h>
 #include <ETH.h>
+#include <driver/spi_master.h>
 #include <NetworkClient.h>
 #include <NetworkClientSecure.h>
 #include <HTTPClient.h>
@@ -55,18 +56,20 @@
 #endif
 
 #ifndef DEVICE_TOKEN
-#define DEVICE_TOKEN "esp32-room-b"
+#define DEVICE_TOKEN "esp32-sect-12-Macrele"
 #endif
 
 const unsigned long CLOUD_TIMEOUT_MS    = 15000; // 15s timeout for cloud HTTPS roundtrip
-const unsigned long LAN_TIMEOUT_MS      = 8000;  // 8s timeout for local RJ45 HTTP roundtrip
+const unsigned long LAN_TIMEOUT_MS      = 12000; // 12s timeout for local RJ45 HTTP roundtrip
 const unsigned long SCAN_COOLDOWN       = 2500;  // ms between scans to prevent duplicate taps
-const unsigned long WIFI_RETRY_INTERVAL = 30000; // ms between background Wi-Fi reconnect attempts
+const unsigned long WIFI_RETRY_INTERVAL = 45000; // ms between background Wi-Fi reconnect checks
+const unsigned long STATUS_LOG_INTERVAL = 5000;  // ms between Serial status logs when offline
 
 // Direct RJ45 Static IP configuration (matches laptop Ethernet 192.168.50.1)
 IPAddress ethLocalIP(192, 168, 50, 2);
 IPAddress ethGateway(192, 168, 50, 1);
 IPAddress ethSubnet(255, 255, 255, 0);
+IPAddress ethDns(192, 168, 50, 1);
 
 // =========================================================================
 // 2. PIN DEFINITIONS
@@ -79,12 +82,14 @@ IPAddress ethSubnet(255, 255, 255, 0);
 #define RFID_MOSI_PIN 23
 
 // W5500 Ethernet Module (HSPI — separate SPI bus from RC522)
-#define ETH_SPI_SCK   14
-#define ETH_SPI_MISO  26   // Avoid GPIO 12 (ESP32 boot strapping pin)
-#define ETH_SPI_MOSI  13
-#define ETH_CS_PIN    15
-#define ETH_INT_PIN   27
-#define ETH_RST_PIN   33
+// Make sure ALL 6 pins below + VCC + GND are firmly wired!
+#define ETH_SPI_SCK      14
+#define ETH_SPI_MISO     26   // Avoid GPIO 12 (ESP32 boot strapping pin)
+#define ETH_SPI_MOSI     13
+#define ETH_CS_PIN       15
+#define ETH_INT_PIN      27   // Hardware interrupt pin (required for reliable W5500 RX)
+#define ETH_RST_PIN      33   // Hardware reset pin (pulses W5500 cleanly on boot)
+#define ETH_SPI_FREQ_MHZ 8    // 8 MHz is much more reliable than 20 MHz on jumper wires
 
 // I2C LCD 1602 (Default address 0x27 or 0x3F)
 #define I2C_SDA_PIN   21
@@ -98,12 +103,15 @@ IPAddress ethSubnet(255, 255, 255, 0);
 // =========================================================================
 MFRC522 rfid(RFID_SS_PIN, RFID_RST_PIN);
 LiquidCrystal_I2C lcd(0x27, 16, 2); // Change 0x27 to 0x3F if your LCD shows solid white boxes
-SPIClass ethSPI(HSPI);
 
-volatile bool wifiReady = false;
-volatile bool ethReady  = false;
-unsigned long lastScan  = 0;
+volatile bool wifiReady  = false;
+volatile bool ethStarted = false;
+volatile bool ethReady   = false;
+uint8_t bootChipVer      = 0x00;
+uint8_t bootPhyCfg       = 0x00;
+unsigned long lastScan      = 0;
 unsigned long lastWifiRetry = 0;
+unsigned long lastStatusLog = 0;
 
 enum TransportState {
   TRANSPORT_NONE,
@@ -132,11 +140,37 @@ String lcdTruncate(String str, int maxLen = 16) {
   return str;
 }
 
+void applyStaticEthConfig() {
+  if (!ETH_USE_DHCP && ethStarted) {
+    ETH.config(ethLocalIP, ethGateway, ethSubnet, ethDns);
+  }
+}
+
+bool isWifiReady() {
+  return wifiReady && WiFi.status() == WL_CONNECTED;
+}
+
+bool isLanReady() {
+  if (!ethStarted || !ETH.linkUp()) {
+    return false;
+  }
+
+  if (!ETH_USE_DHCP) {
+    if (ETH.localIP() == IPAddress(0, 0, 0, 0)) {
+      applyStaticEthConfig();
+    }
+    ethReady = true;
+    return true;
+  }
+
+  return ethReady && ETH.localIP() != IPAddress(0, 0, 0, 0);
+}
+
 TransportState activeTransport() {
-  if (wifiReady && WiFi.status() == WL_CONNECTED) {
+  if (isWifiReady()) {
     return TRANSPORT_WIFI;
   }
-  if (ethReady && ETH.linkUp()) {
+  if (isLanReady()) {
     return TRANSPORT_LAN;
   }
   return TRANSPORT_NONE;
@@ -148,8 +182,10 @@ void showIdleLCD() {
   hasShownInitialTransport = true;
 
   if (state == TRANSPORT_WIFI) {
+    WiFi.STA.setDefault();
     showLCD("Ready [WiFi]", "Tap your card");
   } else if (state == TRANSPORT_LAN) {
+    ETH.setDefault();
     showLCD("Ready [LAN]", "Tap your card");
   } else {
     showLCD("No Connection", "Check WiFi/LAN");
@@ -195,20 +231,72 @@ void beepError() {
 }
 
 // =========================================================================
-// 5. NETWORK EVENT HANDLER & WI-FI / ETHERNET INITIALIZATION
+// 5. W5500 SPI PROBE, EVENT HANDLER & NETWORK INITIALIZATION
 // =========================================================================
+void probeW5500Hardware() {
+  if (ETH_RST_PIN >= 0) {
+    pinMode(ETH_RST_PIN, OUTPUT);
+    digitalWrite(ETH_RST_PIN, LOW);
+    delay(50);
+    digitalWrite(ETH_RST_PIN, HIGH);
+    delay(300);
+  }
+
+  pinMode(ETH_CS_PIN, OUTPUT);
+  pinMode(ETH_SPI_SCK, OUTPUT);
+  pinMode(ETH_SPI_MOSI, OUTPUT);
+  pinMode(ETH_SPI_MISO, INPUT);
+  digitalWrite(ETH_CS_PIN, HIGH);
+  digitalWrite(ETH_SPI_SCK, LOW);
+
+  auto xferByte = [&](uint8_t out) -> uint8_t {
+    uint8_t in = 0;
+    for (int i = 7; i >= 0; i--) {
+      digitalWrite(ETH_SPI_MOSI, (out >> i) & 1);
+      delayMicroseconds(2);
+      digitalWrite(ETH_SPI_SCK, HIGH);
+      delayMicroseconds(2);
+      in = (in << 1) | (digitalRead(ETH_SPI_MISO) & 1);
+      digitalWrite(ETH_SPI_SCK, LOW);
+      delayMicroseconds(2);
+    }
+    return in;
+  };
+
+  auto readReg = [&](uint16_t addr) -> uint8_t {
+    digitalWrite(ETH_CS_PIN, LOW);
+    delayMicroseconds(2);
+    xferByte((addr >> 8) & 0xFF);
+    xferByte(addr & 0xFF);
+    xferByte(0x00); // Common register block, Read, VDM
+    uint8_t val = xferByte(0x00);
+    delayMicroseconds(2);
+    digitalWrite(ETH_CS_PIN, HIGH);
+    delayMicroseconds(5);
+    return val;
+  };
+
+  bootChipVer = readReg(0x0039); // W5500 VERSIONR must be 0x04
+  bootPhyCfg  = readReg(0x002E); // W5500 PHYCFGR bit 0 = physical link
+
+  // Leave pins clean for native ESP-IDF SPI2_HOST driver
+  pinMode(ETH_SPI_SCK, INPUT);
+  pinMode(ETH_SPI_MOSI, INPUT);
+  pinMode(ETH_CS_PIN, INPUT);
+}
+
 void onNetworkEvent(arduino_event_id_t event) {
   switch (event) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       wifiReady = true;
-      WiFi.setDefault();
+      WiFi.STA.setDefault();
       Serial.print("[WiFi] Connected! IP: ");
       Serial.println(WiFi.localIP());
       break;
 
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       wifiReady = false;
-      if (ethReady && ETH.linkUp()) {
+      if (isLanReady()) {
         ETH.setDefault();
         Serial.println("[Failover] Wi-Fi lost -> Switched default route to Ethernet LAN.");
       } else {
@@ -217,15 +305,19 @@ void onNetworkEvent(arduino_event_id_t event) {
       break;
 
     case ARDUINO_EVENT_ETH_START:
+      ethStarted = true;
       Serial.println("[ETH] W5500 Ethernet started.");
       ETH.setHostname("ioclass-rfid");
       break;
 
     case ARDUINO_EVENT_ETH_CONNECTED:
-      Serial.println("[ETH] RJ45 link UP.");
+      Serial.printf("[ETH] RJ45 link UP! Speed: %d Mbps\n", ETH.linkSpeed());
       if (!ETH_USE_DHCP) {
+        applyStaticEthConfig();
         ethReady = true;
-        if (!wifiReady) {
+        Serial.print("[ETH] Static IP active: ");
+        Serial.println(ETH.localIP());
+        if (!isWifiReady()) {
           ETH.setDefault();
         }
       }
@@ -235,7 +327,7 @@ void onNetworkEvent(arduino_event_id_t event) {
       ethReady = true;
       Serial.print("[ETH] Ready! IP: ");
       Serial.println(ETH.localIP());
-      if (!wifiReady) {
+      if (!isWifiReady()) {
         ETH.setDefault();
       }
       break;
@@ -245,8 +337,8 @@ void onNetworkEvent(arduino_event_id_t event) {
     case ARDUINO_EVENT_ETH_STOP:
       ethReady = false;
       Serial.println("[ETH] RJ45 link DOWN.");
-      if (wifiReady && WiFi.status() == WL_CONNECTED) {
-        WiFi.setDefault();
+      if (isWifiReady()) {
+        WiFi.STA.setDefault();
       }
       break;
 
@@ -256,33 +348,56 @@ void onNetworkEvent(arduino_event_id_t event) {
 }
 
 void initEthernet() {
-  Serial.println("[ETH] Initializing W5500 on HSPI (SCK=14, MISO=26, MOSI=13, CS=15, INT=27, RST=33)...");
-  ethSPI.begin(ETH_SPI_SCK, ETH_SPI_MISO, ETH_SPI_MOSI, ETH_CS_PIN);
+  Serial.println("[ETH] Initializing W5500 on native SPI2_HOST (SCK=14, MISO=26, MOSI=13, CS=15, INT=27, RST=33)...");
 
-  if (!ETH.begin(ETH_PHY_W5500, 1, ETH_CS_PIN, ETH_INT_PIN, ETH_RST_PIN, ethSPI)) {
-    Serial.println("[ETH] W5500 not detected! Check HSPI wiring and 3.3V power.");
+  // Quick SPI hardware self-test before handing SPI2_HOST to ESP-IDF ETH driver
+  probeW5500Hardware();
+  Serial.printf("[ETH Probe] W5500 VERSIONR=0x%02X (expect 0x04), PHYCFGR=0x%02X (hwLink=%d)\n",
+                bootChipVer, bootPhyCfg, (bootPhyCfg & 0x01));
+
+  if (bootChipVer != 0x04) {
+    Serial.println("[ETH ERROR] W5500 SPI probe FAILED! Check SCK=14, MISO=26, MOSI=13, CS=15, RST=33, and power (5V vs 3.3V).");
+  }
+
+  // Use native ESP-IDF SPI2_HOST driver (avoids Arduino SPIClass wrapper issues)
+  if (!ETH.begin(ETH_PHY_W5500, 1, ETH_CS_PIN, ETH_INT_PIN, ETH_RST_PIN,
+                 SPI2_HOST, ETH_SPI_SCK, ETH_SPI_MISO, ETH_SPI_MOSI, ETH_SPI_FREQ_MHZ)) {
+    Serial.println("[ETH ERROR] ETH.begin() failed! Check wiring and power.");
     return;
   }
 
-  if (!ETH_USE_DHCP) {
-    ETH.config(ethLocalIP, ethGateway, ethSubnet);
-    Serial.printf("[ETH] Static IP configured: %s -> Laptop: %s\n",
-                  ethLocalIP.toString().c_str(),
-                  ethGateway.toString().c_str());
+  ethStarted = true;
 
-    if (ETH.linkUp()) {
-      ethReady = true;
-      if (!wifiReady) {
-        ETH.setDefault();
-      }
-    }
+  if (!ETH_USE_DHCP) {
+    applyStaticEthConfig();
+  }
+
+  // Give the W5500 PHY up to 2.5 seconds to finish 100Mbps auto-negotiation on boot
+  unsigned long linkWait = millis();
+  while (!ETH.linkUp() && (millis() - linkWait < 2500)) {
+    delay(100);
+    yield();
+  }
+
+  if (!ETH_USE_DHCP) {
+    applyStaticEthConfig();
+  }
+
+  Serial.printf("[ETH] Post-init: linkUp=%d, speed=%dMbps, IP=%s -> Laptop=%s\n",
+                ETH.linkUp(),
+                ETH.linkSpeed(),
+                ETH.localIP().toString().c_str(),
+                ethGateway.toString().c_str());
+
+  if (isLanReady() && !isWifiReady()) {
+    ETH.setDefault();
   }
 }
 
 void connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) {
     wifiReady = true;
-    WiFi.setDefault();
+    WiFi.STA.setDefault();
     return;
   }
 
@@ -291,10 +406,11 @@ void connectWiFi() {
   Serial.printf("\n[WiFi] Attempting connection to SSID: \"%s\" ...\n", WIFI_SSID);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(false); // Prevents 2-second reconnect spikes while running on LAN
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 
   unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - start < 10000)) {
+  while (WiFi.status() != WL_CONNECTED && (millis() - start < 8000)) {
     delay(400);
     yield();
     Serial.print(".");
@@ -303,16 +419,17 @@ void connectWiFi() {
 
   if (WiFi.status() == WL_CONNECTED) {
     wifiReady = true;
-    WiFi.setDefault();
+    WiFi.STA.setDefault();
     Serial.print("[WiFi] Connected successfully! IP: ");
     Serial.println(WiFi.localIP());
     showLCD("WiFi Connected", WiFi.localIP().toString().c_str());
     delay(1200);
   } else {
+    WiFi.disconnect(false, false); // Stop rapid background scan loop
     int st = WiFi.status();
     Serial.printf("[WiFi] Initial connect failed (status %d). Checking LAN backup...\n", st);
 
-    if (ethReady && ETH.linkUp()) {
+    if (isLanReady()) {
       ETH.setDefault();
       showLCD("WiFi Unavailable", "Using LAN Backup");
       delay(1200);
@@ -407,14 +524,14 @@ void sendScan(const String& uid) {
   bool triedCloud = false;
 
   // 1. Primary: Wi-Fi -> Laravel Cloud (HTTPS)
-  if (WiFi.status() == WL_CONNECTED) {
+  if (isWifiReady()) {
     triedCloud = true;
-    WiFi.setDefault();
+    WiFi.STA.setDefault();
     httpCode = postScanToUrl(CLOUD_SCAN_URL, payload, CLOUD_TIMEOUT_MS, response);
   }
 
   // 2. Failover: RJ45 Ethernet -> Local Laptop Server (HTTP)
-  if (httpCode <= 0 && ethReady && ETH.linkUp()) {
+  if (httpCode <= 0 && isLanReady()) {
     if (triedCloud) {
       Serial.println("[Failover] Cloud unreachable over Wi-Fi -> Retrying via RJ45 LAN...");
       showLCD("WiFi Timeout", "Trying LAN...");
@@ -425,7 +542,7 @@ void sendScan(const String& uid) {
 
   // 3. Neither interface succeeded
   if (httpCode <= 0) {
-    if (!wifiReady && !(ethReady && ETH.linkUp())) {
+    if (!isWifiReady() && !isLanReady()) {
       showLCD("No Connection", "Check WiFi/LAN");
     } else {
       showLCD("Server Error", "Cannot connect");
@@ -621,11 +738,23 @@ void loop() {
     showIdleLCD();
   }
 
-  // Background non-blocking Wi-Fi retry if Wi-Fi is down
-  if (WiFi.status() != WL_CONNECTED && (millis() - lastWifiRetry >= WIFI_RETRY_INTERVAL)) {
+  // Print live ETH status every 5 seconds while not connected to Wi-Fi
+  if (currentTransport != TRANSPORT_WIFI && (millis() - lastStatusLog >= STATUS_LOG_INTERVAL)) {
+    lastStatusLog = millis();
+    Serial.printf("[Status] transport=%s | ver=0x%02X hwLink=%d | ETH started=%d linkUp=%d speed=%dMbps IP=%s\n",
+                  currentTransport == TRANSPORT_LAN ? "LAN" : "NONE",
+                  bootChipVer,
+                  (bootPhyCfg & 0x01),
+                  ethStarted,
+                  ETH.linkUp(),
+                  ETH.linkSpeed(),
+                  ETH.localIP().toString().c_str());
+  }
+
+  // Gentle periodic Wi-Fi reconnect check (every 45s, no continuous spam)
+  if (!isWifiReady() && (millis() - lastWifiRetry >= WIFI_RETRY_INTERVAL)) {
     lastWifiRetry = millis();
-    Serial.println("[WiFi] Background reconnect attempt...");
-    WiFi.disconnect();
+    Serial.println("[WiFi] Checking if Wi-Fi is back...");
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
 

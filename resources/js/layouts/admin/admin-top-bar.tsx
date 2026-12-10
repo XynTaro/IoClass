@@ -2,6 +2,7 @@ import { Link, usePage } from '@inertiajs/react';
 import { Bell, Mail, Menu, Search } from 'lucide-react';
 import { useState } from 'react';
 import { Breadcrumbs } from '@/components/breadcrumbs';
+import { CloudSyncIndicator } from '@/components/CloudSyncIndicator';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import {
@@ -79,6 +80,7 @@ export function AdminTopBar({
             </div>
 
             <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2">
+                <CloudSyncIndicator />
                 <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                         <Button

@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\OfflineRfidScan;
 use App\Models\School_Year;
 use App\Services\AvatarService;
 use Closure;
@@ -78,6 +79,16 @@ class HandleInertiaRequests extends Middleware
                 'success' => $request->session()->get('success'),
                 'error' => $request->session()->get('error'),
             ],
+
+            'cloudSync' => OfflineRfidScan::shouldQueue()
+                ? [
+                    'enabled' => true,
+                    'pendingCount' => OfflineRfidScan::query()->whereNull('synced_at')->count(),
+                ]
+                : [
+                    'enabled' => false,
+                    'pendingCount' => 0,
+                ],
         ];
     }
 

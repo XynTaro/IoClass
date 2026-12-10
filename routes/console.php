@@ -25,7 +25,7 @@ Schedule::command('school-year:sync-active')
 
 // Replay queued offline RFID scans to the cloud API when running on local MySQL/MariaDB
 Schedule::command('cloud:push')
-    ->everyFiveMinutes()
+    ->everyMinute()
     ->when(fn () => OfflineRfidScan::shouldQueue())
     ->withoutOverlapping()
     ->description('Sync queued offline RFID scans from local database to the cloud server');

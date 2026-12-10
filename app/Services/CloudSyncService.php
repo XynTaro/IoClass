@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\OfflineRfidScan;
 use App\Support\RfidCaptureCache;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -129,9 +130,36 @@ class CloudSyncService
     /**
      * Push queued offline RFID scans to the online cloud API in chronological order.
      *
-     * @return array{online: bool, pending: int, synced: int, failed: int, message: string}
+     * @return array{online: bool, pending: int, synced: int, failed: int, message: string, busy?: bool}
      */
     public function pushOfflineScans(): array
+    {
+        $lock = Cache::lock('cloud_sync.push_lock', 30);
+
+        if (! $lock->get()) {
+            $pendingCount = OfflineRfidScan::query()->whereNull('synced_at')->count();
+
+            return [
+                'online' => true,
+                'busy' => true,
+                'pending' => $pendingCount,
+                'synced' => 0,
+                'failed' => 0,
+                'message' => 'Cloud sync is already in progress.',
+            ];
+        }
+
+        try {
+            return $this->runPushOfflineScans();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * @return array{online: bool, pending: int, synced: int, failed: int, message: string}
+     */
+    private function runPushOfflineScans(): array
     {
         $pendingScans = OfflineRfidScan::query()
             ->whereNull('synced_at')
@@ -164,7 +192,7 @@ class CloudSyncService
         }
 
         try {
-            $ping = Http::timeout(5)->acceptJson()->get("{$cloudUrl}/api/rfid/ping");
+            $ping = Http::timeout(3)->acceptJson()->get("{$cloudUrl}/api/rfid/ping");
 
             if (! $ping->successful()) {
                 return [

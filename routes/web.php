@@ -19,6 +19,7 @@ use App\Http\Controllers\Admin\SubjectController;
 use App\Http\Controllers\Auth\ForgotPasswordController;
 use App\Http\Controllers\Auth\SessionKeepAliveController;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\CloudSyncController;
 use App\Http\Controllers\Teacher\TeacherAttendanceController;
 use App\Http\Controllers\Teacher\TeacherDashboardController;
 use App\Http\Controllers\Teacher\TeacherMyAttendanceController;
@@ -76,6 +77,11 @@ Route::post('/logout', [AuthController::class, 'logout'])
 
 Route::post('/session/keep-alive', SessionKeepAliveController::class)
     ->name('session.keep-alive');
+
+Route::get('/cloud-sync/status', [CloudSyncController::class, 'status'])
+    ->name('cloud-sync.status');
+Route::post('/cloud-sync/push', [CloudSyncController::class, 'push'])
+    ->name('cloud-sync.push');
 
 Route::middleware('guest')->group(function () {
     Route::get('forgot-password', [ForgotPasswordController::class, 'create'])

@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Admin;
 use App\Models\Class_Schedule;
 use App\Models\OfflineRfidScan;
 use App\Models\Room;
@@ -233,4 +234,48 @@ test('cloud pull copies reference records from source connection preserving prim
     expect(DB::table('school_year')->where('sy_id', 42)->value('sy_label'))->toBe('2026-2027')
         ->and(DB::table('section')->where('sect_id', 11)->value('sect_name'))->toBe('Sturgeon')
         ->and(DB::table('student')->where('stu_id', 99)->value('rfid_uid'))->toBe('CLOUD99');
+});
+
+test('guests cannot access cloud sync endpoints', function () {
+    $this->getJson(route('cloud-sync.status'))->assertUnauthorized();
+    $this->postJson(route('cloud-sync.push'))->assertUnauthorized();
+});
+
+test('authenticated admin can check status and push pending offline scans via web endpoint', function () {
+    config(['rfid.offline_queue_enabled' => true]);
+    $admin = Admin::factory()->create();
+
+    $scan = OfflineRfidScan::create([
+        'rfid_uid' => 'STU300',
+        'device_token' => 'esp32-room-a',
+        'scan_type' => 'student',
+        'action' => 'attendance',
+        'scanned_at' => '2026-12-10 09:00:00',
+    ]);
+
+    $this->actingAs($admin, 'admin')
+        ->getJson(route('cloud-sync.status'))
+        ->assertOk()
+        ->assertJson([
+            'enabled' => true,
+            'pendingCount' => 1,
+        ]);
+
+    Http::fake([
+        'https://ioclass-cloud.test/api/rfid/ping' => Http::response(['ok' => true], 200),
+        'https://ioclass-cloud.test/api/rfid/scan' => Http::response(['success' => true], 200),
+    ]);
+
+    $this->actingAs($admin, 'admin')
+        ->postJson(route('cloud-sync.push'))
+        ->assertOk()
+        ->assertJson([
+            'online' => true,
+            'pending' => 1,
+            'synced' => 1,
+            'failed' => 0,
+            'pendingCount' => 0,
+        ]);
+
+    expect($scan->fresh()->synced_at)->not->toBeNull();
 });
