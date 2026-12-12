@@ -159,7 +159,7 @@ class CalendarEvent extends Model
 
             while ($current->lte($end)) {
                 $result[$current->toDateString()] = $event->title;
-                $current->addDay();
+                $current = $current->addDay();
             }
         }
 

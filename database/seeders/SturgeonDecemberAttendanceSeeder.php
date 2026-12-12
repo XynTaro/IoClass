@@ -79,7 +79,7 @@ class SturgeonDecemberAttendanceSeeder extends Seeder
                 $schoolDates[] = $cursor->copy();
             }
 
-            $cursor->addDay();
+            $cursor = $cursor->addDay();
         }
 
         if ($schoolDates === []) {
