@@ -15,11 +15,11 @@ class SyncOfflineScansCommand extends Command
     /**
      * @var string
      */
-    protected $description = 'Push queued offline RFID scans from local database to the online cloud API';
+    protected $description = 'Push queued local database changes to Supabase and offline RFID scans to the cloud API';
 
     public function handle(CloudSyncService $cloudSync): int
     {
-        $result = $cloudSync->pushOfflineScans();
+        $result = $cloudSync->pushAll();
 
         if (! $result['online']) {
             $this->warn($result['message']);

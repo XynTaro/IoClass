@@ -14,6 +14,7 @@ use App\Models\Teacher;
 use App\Services\StudentAbsenceNotifier;
 use App\Services\StudentAttendanceService;
 use App\Services\TeacherAttendanceService;
+use App\Support\OfflineSyncTracker;
 use App\Support\RfidCaptureCache;
 use App\Support\RfidRegistryCache;
 use App\Support\RfidSessionCache;
@@ -45,6 +46,15 @@ class RfidController extends Controller
      * - Unknown card → stores UID in capture cache so admin can assign via web UI.
      */
     public function scan(RfidScanRequest $request): JsonResponse
+    {
+        if (! $request->hasHeader('X-Cloud-Sync') && OfflineRfidScan::shouldQueue()) {
+            return OfflineSyncTracker::withoutTracking(fn (): JsonResponse => $this->handleScan($request));
+        }
+
+        return $this->handleScan($request);
+    }
+
+    private function handleScan(RfidScanRequest $request): JsonResponse
     {
         School_Year::syncActiveIfNeeded();
 

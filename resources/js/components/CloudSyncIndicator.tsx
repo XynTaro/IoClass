@@ -98,6 +98,11 @@ export function CloudSyncIndicator() {
             setPendingCount(data.pendingCount ?? 0);
             setIsOffline(!data.online);
 
+            if (data.online && data.failed === 0) {
+                // Allow immediate sync on the next edit when online instead of waiting for backoff
+                lastAttemptRef.current = 0;
+            }
+
             if (data.synced > 0) {
                 setStatusNote(`Synced ${data.synced}`);
                 window.setTimeout(() => setStatusNote(null), 5000);
@@ -199,7 +204,7 @@ export function CloudSyncIndicator() {
                 variant="outline"
                 size="sm"
                 onClick={() => void pushNow(true)}
-                title="Click to sync queued offline attendance scans to Supabase now"
+                title="Click to sync queued offline changes and attendance scans to Supabase now"
                 className="h-8 gap-1.5 rounded-full border-amber-300 bg-amber-50 px-2.5 text-xs font-medium text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
             >
                 <CloudOff className="size-3.5" />
@@ -216,7 +221,7 @@ export function CloudSyncIndicator() {
             variant="ghost"
             size="sm"
             onClick={() => void refreshStatus()}
-            title="All offline RFID scans are synced with the cloud"
+            title="All offline changes and attendance scans are synced with the cloud"
             className="h-8 gap-1.5 rounded-full px-2.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
         >
             <Cloud className="size-3.5" />

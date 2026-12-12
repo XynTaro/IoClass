@@ -1,7 +1,9 @@
 <?php
 
 use App\Models\Admin;
+use App\Models\Building;
 use App\Models\Class_Schedule;
+use App\Models\OfflineDbChange;
 use App\Models\OfflineRfidScan;
 use App\Models\Room;
 use App\Models\School_Year;
@@ -10,6 +12,7 @@ use App\Models\Student;
 use App\Models\Subject;
 use App\Models\Teacher;
 use App\Services\CloudSyncService;
+use App\Support\OfflineSyncTracker;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -278,4 +281,285 @@ test('authenticated admin can check status and push pending offline scans via we
         ]);
 
     expect($scan->fresh()->synced_at)->not->toBeNull();
+});
+
+test('database triggers automatically track inserts, updates, and deletes and sync them in FK order to supabase', function () {
+    config([
+        'rfid.offline_queue_enabled' => true,
+        'database.connections.supabase_test' => [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'prefix' => '',
+            'foreign_key_constraints' => true,
+        ],
+    ]);
+
+    Artisan::call('migrate', ['--database' => 'supabase_test', '--force' => true]);
+
+    OfflineSyncTracker::enableTracking();
+
+    $building = Building::create([
+        'building_name' => 'Science Wing',
+        'is_deleted' => false,
+    ]);
+
+    $room = Room::create([
+        'room_no' => '305',
+        'building_id' => $building->building_id,
+        'is_deleted' => false,
+    ]);
+
+    $sy = School_Year::create([
+        'sy_label' => '2026-2027',
+        'start_date' => '2026-05-15',
+        'end_date' => '2027-05-15',
+        'is_active' => true,
+        'is_deleted' => false,
+    ]);
+
+    $sectionA = Section::create([
+        'sect_name' => 'Sturgeon',
+        'gr_level' => 'Grade 11',
+        'is_deleted' => false,
+    ]);
+
+    $sectionB = Section::create([
+        'sect_name' => 'Macrele',
+        'gr_level' => 'Grade 11',
+        'is_deleted' => false,
+    ]);
+
+    $subject = Subject::create([
+        'subj_code' => 'MATH11',
+        'subj_name' => 'General Math',
+        'gr_level' => 'Grade 11',
+        'is_deleted' => false,
+    ]);
+
+    $teacher = Teacher::create([
+        'tch_rfid_uid' => 'SYNC_TCH1',
+        'tch_fname' => 'Rosa',
+        'tch_lname' => 'Mendoza',
+        'tch_email' => 'rosa.sync@example.com',
+        'tch_pw' => 'password123',
+        'is_deleted' => false,
+    ]);
+
+    $student = Student::create([
+        'lrn' => '202699990001',
+        'rfid_uid' => 'SYNC_STU1',
+        'stu_fname' => 'Paolo',
+        'stu_lname' => 'Reyes',
+        'gender' => 'male',
+        'status' => 'active',
+        'is_deleted' => false,
+    ]);
+
+    DB::table('student_section')->insert([
+        'stu_id' => $student->stu_id,
+        'sect_id' => $sectionA->sect_id,
+        'sy_id' => $sy->sy_id,
+    ]);
+
+    DB::table('student_subject')->insert([
+        'stu_id' => $student->stu_id,
+        'subj_id' => $subject->subj_id,
+        'sy_id' => $sy->sy_id,
+    ]);
+
+    $schedule = Class_Schedule::create([
+        'tch_id' => $teacher->tch_id,
+        'subj_id' => $subject->subj_id,
+        'sect_id' => $sectionA->sect_id,
+        'room_id' => $room->room_id,
+        'sy_id' => $sy->sy_id,
+        'day_of_week' => 'Monday',
+        'start_time' => '08:00:00',
+        'end_time' => '09:00:00',
+    ]);
+
+    DB::table('attendance')->insert([
+        'stu_id' => $student->stu_id,
+        'subj_id' => null,
+        'sect_id' => $sectionA->sect_id,
+        'sy_id' => $sy->sy_id,
+        'att_date' => '2026-12-10',
+        'status' => 'present',
+    ]);
+
+    expect(OfflineDbChange::pendingCount())->toBe(12);
+
+    $service = app(CloudSyncService::class);
+    $result = $service->pushDatabaseChanges(config('database.default'), 'supabase_test');
+
+    expect($result['online'])->toBeTrue()
+        ->and($result['synced'])->toBe(12)
+        ->and($result['failed'])->toBe(0)
+        ->and(OfflineDbChange::pendingCount())->toBe(0);
+
+    $remote = DB::connection('supabase_test');
+    expect($remote->table('class_schedule')->where('schedule_id', $schedule->schedule_id)->value('start_time'))->toBe('08:00:00')
+        ->and($remote->table('student_section')->where('stu_id', $student->stu_id)->value('sect_id'))->toBe($sectionA->sect_id)
+        ->and($remote->table('student_subject')->where('stu_id', $student->stu_id)->where('subj_id', $subject->subj_id)->exists())->toBeTrue()
+        ->and($remote->table('attendance')->where('stu_id', $student->stu_id)->where('att_date', '2026-12-10')->whereNull('subj_id')->value('status'))->toBe('present');
+
+    // Update schedule, transfer student to Section B, update attendance, and delete student_subject
+    $schedule->update(['start_time' => '09:00:00', 'end_time' => '10:00:00']);
+
+    DB::table('student_section')
+        ->where('stu_id', $student->stu_id)
+        ->where('sy_id', $sy->sy_id)
+        ->update(['sect_id' => $sectionB->sect_id]);
+
+    DB::table('attendance')
+        ->where('stu_id', $student->stu_id)
+        ->where('att_date', '2026-12-10')
+        ->whereNull('subj_id')
+        ->update(['status' => 'absent']);
+
+    DB::table('student_subject')
+        ->where('stu_id', $student->stu_id)
+        ->where('subj_id', $subject->subj_id)
+        ->delete();
+
+    $result2 = $service->pushDatabaseChanges(config('database.default'), 'supabase_test');
+
+    expect($result2['online'])->toBeTrue()
+        ->and($result2['failed'])->toBe(0)
+        ->and(OfflineDbChange::pendingCount())->toBe(0)
+        ->and($remote->table('class_schedule')->where('schedule_id', $schedule->schedule_id)->value('start_time'))->toBe('09:00:00')
+        ->and($remote->table('student_section')->where('stu_id', $student->stu_id)->count())->toBe(1)
+        ->and($remote->table('student_section')->where('stu_id', $student->stu_id)->value('sect_id'))->toBe($sectionB->sect_id)
+        ->and($remote->table('attendance')->where('stu_id', $student->stu_id)->where('att_date', '2026-12-10')->whereNull('subj_id')->value('status'))->toBe('absent')
+        ->and($remote->table('student_subject')->where('stu_id', $student->stu_id)->count())->toBe(0);
+
+    // Delete schedule and verify remote delete succeeds
+    $schedule->delete();
+    $result3 = $service->pushDatabaseChanges(config('database.default'), 'supabase_test');
+
+    expect($result3['synced'])->toBe(1)
+        ->and($remote->table('class_schedule')->where('schedule_id', $schedule->schedule_id)->exists())->toBeFalse();
+});
+
+test('pullFromSupabase and RFID scan do not create duplicate offline_db_changes entries', function () {
+    config([
+        'rfid.offline_queue_enabled' => true,
+        'database.connections.supabase_test' => [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'prefix' => '',
+        ],
+    ]);
+
+    Artisan::call('migrate', ['--database' => 'supabase_test', '--force' => true]);
+
+    OfflineSyncTracker::enableTracking();
+
+    DB::connection('supabase_test')->table('section')->insert([
+        'sect_id' => 77,
+        'sect_name' => 'Pulled Section',
+        'gr_level' => 'Grade 11',
+        'is_deleted' => false,
+    ]);
+
+    app(CloudSyncService::class)->pullFromSupabase('supabase_test', config('database.default'));
+
+    expect(DB::table('section')->where('sect_id', 77)->exists())->toBeTrue()
+        ->and(OfflineDbChange::pendingCount())->toBe(0);
+
+    // Prepare schedule/teacher/student with tracking disabled, then enable tracking and scan RFID
+    OfflineSyncTracker::withoutTracking(function (): void {
+        $sy = School_Year::create(['sy_label' => '2026-2027', 'is_active' => true, 'is_deleted' => false]);
+        $subject = Subject::create(['subj_code' => 'ENG11', 'subj_name' => 'English', 'is_deleted' => false]);
+        $room = Room::create(['room_no' => '102', 'is_deleted' => false]);
+        $teacher = Teacher::create([
+            'tch_rfid_uid' => 'SCAN_TCH1',
+            'tch_fname' => 'Ana',
+            'tch_lname' => 'Lim',
+            'tch_email' => 'ana.lim@example.com',
+            'tch_pw' => 'password123',
+            'is_deleted' => false,
+        ]);
+        Class_Schedule::create([
+            'tch_id' => $teacher->tch_id,
+            'subj_id' => $subject->subj_id,
+            'sect_id' => 77,
+            'room_id' => $room->room_id,
+            'sy_id' => $sy->sy_id,
+            'day_of_week' => Carbon::now()->format('l'),
+            'start_time' => '00:00:00',
+            'end_time' => '23:59:59',
+        ]);
+    });
+
+    $this->withHeaders(['X-Device-Token' => 'esp32-room-a'])
+        ->postJson(route('api.rfid.scan'), [
+            'rfid_uid' => 'SCAN_TCH1',
+            'scanned_at' => Carbon::now()->toIso8601String(),
+        ])
+        ->assertSuccessful();
+
+    expect(OfflineRfidScan::count())->toBe(1)
+        ->and(OfflineDbChange::pendingCount())->toBe(0);
+});
+
+test('pushDatabaseChanges leaves changes queued when target supabase host is unreachable', function () {
+    config([
+        'rfid.offline_queue_enabled' => true,
+        'database.connections.unreachable_supabase' => [
+            'driver' => 'pgsql',
+            'host' => '127.0.0.1',
+            'port' => 59999,
+            'database' => 'postgres',
+            'username' => 'postgres',
+            'password' => 'secret',
+        ],
+    ]);
+
+    OfflineSyncTracker::enableTracking();
+
+    Section::create([
+        'sect_name' => 'Offline Section',
+        'gr_level' => 'Grade 11',
+        'is_deleted' => false,
+    ]);
+
+    expect(OfflineDbChange::pendingCount())->toBe(1);
+
+    $result = app(CloudSyncService::class)->pushDatabaseChanges(config('database.default'), 'unreachable_supabase');
+
+    expect($result['online'])->toBeFalse()
+        ->and($result['synced'])->toBe(0)
+        ->and(OfflineDbChange::pendingCount())->toBe(1);
+});
+
+test('cloud sync status reports combined pending database changes and offline scans', function () {
+    config(['rfid.offline_queue_enabled' => true]);
+    $admin = Admin::factory()->create();
+
+    OfflineSyncTracker::enableTracking();
+
+    Section::create([
+        'sect_name' => 'Queued Section',
+        'gr_level' => 'Grade 11',
+        'is_deleted' => false,
+    ]);
+
+    OfflineRfidScan::create([
+        'rfid_uid' => 'STU999',
+        'device_token' => 'esp32-room-a',
+        'scan_type' => 'student',
+        'action' => 'attendance',
+        'scanned_at' => '2026-12-12 09:00:00',
+    ]);
+
+    $this->actingAs($admin, 'admin')
+        ->getJson(route('cloud-sync.status'))
+        ->assertOk()
+        ->assertJson([
+            'enabled' => true,
+            'pendingCount' => 2,
+            'pendingScans' => 1,
+            'pendingChanges' => 1,
+        ]);
 });

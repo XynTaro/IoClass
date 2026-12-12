@@ -23,9 +23,9 @@ Schedule::command('school-year:sync-active')
     ->withoutOverlapping()
     ->description('Synchronize the active school year based on the current calendar date');
 
-// Replay queued offline RFID scans to the cloud API when running on local MySQL/MariaDB
+// Sync queued local database changes to Supabase and offline RFID scans to the cloud API
 Schedule::command('cloud:push')
     ->everyMinute()
     ->when(fn () => OfflineRfidScan::shouldQueue())
     ->withoutOverlapping()
-    ->description('Sync queued offline RFID scans from local database to the cloud server');
+    ->description('Sync queued local database changes and offline RFID scans to the cloud');
